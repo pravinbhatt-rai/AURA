@@ -1,0 +1,48 @@
+# FastAPI core
+fastapi==0.115.5
+uvicorn[standard]==0.32.1
+python-multipart==0.0.12
+
+# Database
+sqlalchemy==2.0.36
+asyncpg==0.30.0
+alembic==1.14.0
+
+# Authentication & Security
+python-jose[cryptography]==3.3.0
+argon2-cffi==23.1.0
+passlib==1.7.4
+
+# Pydantic & Settings
+pydantic==2.10.3
+pydantic-settings==2.6.1
+pydantic[email]==2.10.3
+email-validator==2.2.0
+
+# Redis & Caching
+redis==5.2.1
+hiredis==3.1.0
+
+# Celery
+celery==5.4.0
+celery[redis]==5.4.0
+
+# Rate Limiting
+slowapi==0.1.9
+limits==3.14.0
+
+# Logging
+structlog==24.4.0
+
+# Email
+aiosmtplib==3.0.2
+
+# HTTP Client
+httpx==0.28.1
+
+# Utilities
+python-dateutil==2.9.0.post0
+pytz==2024.2
+
+# CORS (included with FastAPI/Starlette, listed for clarity)
+starlette==0.41.3

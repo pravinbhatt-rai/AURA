@@ -1,0 +1,72 @@
+# Aura — simple local dev setup
+# Uses Supabase (cloud DB) + Upstash (cloud Redis) from your .env
+#
+# PREREQUISITE: copy apps/api/.env.example → apps/api/.env and fill in credentials
+#
+# One-command start:
+#   docker compose -f docker-compose.dev.yml up
+#
+# Or, without Docker (fastest for development):
+#   Terminal 1: cd apps/api && source .venv/bin/activate && uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+#   Terminal 2: cd apps/web && npm run dev
+
+name: aura-dev
+
+services:
+  api:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile.dev
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./apps/api:/app
+      - /app/.venv          # keep venv inside container, not host
+    env_file:
+      - ./apps/api/.env
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+
+  worker:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile.dev
+    volumes:
+      - ./apps/api:/app
+      - /app/.venv
+    env_file:
+      - ./apps/api/.env
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    command: >
+      celery -A src.workers.celery_app worker
+      --loglevel=info
+      --queues=default,emails,analysis,evaluation,optimization,deployments,repository_processing,embeddings,learning,reasoning,copilot,observability,cloud
+
+  web:
+    build:
+      context: ./apps/web
+      dockerfile: Dockerfile.dev
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./apps/web/src:/app/src
+      - ./apps/web/public:/app/public
+      - /app/node_modules
+      - /app/.next
+    environment:
+      - NEXT_PUBLIC_API_URL=http://api:8000
+      - NODE_ENV=development
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    command: npm run dev

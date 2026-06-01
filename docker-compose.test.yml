@@ -1,0 +1,128 @@
+# =============================================================================
+# Aura - AI Agent Engineering Platform
+# Test Environment Docker Compose
+# Usage: docker compose -f docker-compose.test.yml up --abort-on-container-exit
+# =============================================================================
+name: aura-test
+
+services:
+  # ---------------------------------------------------------------------------
+  # PostgreSQL — dedicated test database, no persistence
+  # ---------------------------------------------------------------------------
+  postgres-test:
+    image: postgres:16-alpine
+    container_name: aura-postgres-test
+    environment:
+      POSTGRES_USER: aura_test
+      POSTGRES_PASSWORD: aura_test_password
+      POSTGRES_DB: aura_test_db
+      PGDATA: /var/lib/postgresql/data/pgdata
+    tmpfs:
+      - /var/lib/postgresql/data  # in-memory for speed
+    networks:
+      - aura-test-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aura_test -d aura_test_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  # ---------------------------------------------------------------------------
+  # Redis — dedicated test instance
+  # ---------------------------------------------------------------------------
+  redis-test:
+    image: redis:7-alpine
+    container_name: aura-redis-test
+    command: redis-server --save "" --appendonly no  # disable persistence for speed
+    networks:
+      - aura-test-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  # ---------------------------------------------------------------------------
+  # Backend Test Runner
+  # ---------------------------------------------------------------------------
+  test-api:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile
+      target: development
+    container_name: aura-test-api
+    command: >
+      sh -c "
+        echo 'Waiting for services...' &&
+        sleep 2 &&
+        echo 'Running Alembic migrations...' &&
+        alembic upgrade head &&
+        echo 'Running pytest...' &&
+        pytest tests/ -v --tb=short --cov=src --cov-report=term-missing --cov-report=xml:/coverage/coverage.xml
+      "
+    environment:
+      - ENVIRONMENT=test
+      - DEBUG=false
+      - ASYNC_DATABASE_URL=postgresql+asyncpg://aura_test:aura_test_password@postgres-test:5432/aura_test_db
+      - POSTGRESQL_URL=postgresql://aura_test:aura_test_password@postgres-test:5432/aura_test_db
+      - REDIS_URL=redis://redis-test:6379/0
+      - CELERY_BROKER_URL=redis://redis-test:6379/1
+      - CELERY_RESULT_BACKEND=redis://redis-test:6379/2
+      - CELERY_TASK_ALWAYS_EAGER=true
+      - SECRET_KEY=test-secret-key-not-for-production-use-only
+      - JWT_SECRET_KEY=test-jwt-secret-key-not-for-production-use
+      - ACCESS_TOKEN_EXPIRE_MINUTES=15
+      - REFRESH_TOKEN_EXPIRE_DAYS=7
+      - SMTP_HOST=localhost
+      - SMTP_PORT=1025
+      - LOG_LEVEL=WARNING
+    volumes:
+      - ./apps/api:/app:ro
+      - coverage_reports:/coverage
+    networks:
+      - aura-test-network
+    depends_on:
+      postgres-test:
+        condition: service_healthy
+      redis-test:
+        condition: service_healthy
+
+  # ---------------------------------------------------------------------------
+  # Frontend Test Runner
+  # ---------------------------------------------------------------------------
+  test-web:
+    build:
+      context: ./apps/web
+      dockerfile: Dockerfile
+      target: development
+    container_name: aura-test-web
+    command: sh -c "npm run type-check && npm run lint"
+    environment:
+      - NODE_ENV=test
+      - NEXT_TELEMETRY_DISABLED=1
+      - NEXT_PUBLIC_API_URL=http://localhost:8000
+      - NEXT_PUBLIC_APP_URL=http://localhost:3000
+    volumes:
+      - ./apps/web:/app:ro
+      - /app/node_modules
+      - /app/.next
+    networks:
+      - aura-test-network
+
+# =============================================================================
+# Networks
+# =============================================================================
+networks:
+  aura-test-network:
+    driver: bridge
+    name: aura-test-network
+
+# =============================================================================
+# Volumes
+# =============================================================================
+volumes:
+  coverage_reports:
+    name: aura-coverage-reports
+    driver: local

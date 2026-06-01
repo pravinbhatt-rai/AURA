@@ -1,0 +1,38 @@
+-r requirements.txt
+
+# Testing
+pytest==8.3.4
+pytest-asyncio==0.24.0
+pytest-cov==6.0.0
+pytest-mock==3.14.0
+anyio==4.7.0
+
+# HTTP testing
+httpx==0.28.1
+
+# Test database
+aiosqlite==0.20.0
+
+# Code Quality
+black==24.10.0
+isort==5.13.2
+flake8==7.1.1
+flake8-bugbear==24.10.31
+flake8-comprehensions==3.15.0
+flake8-simplify==0.21.0
+mypy==1.13.0
+pylint==3.3.2
+
+# Type stubs
+types-redis==4.6.0.20241004
+types-python-dateutil==2.9.0.20241206
+types-pytz==2024.2.0.20241003
+
+# Dev utilities
+ipython==8.30.0
+rich==13.9.4
+pre-commit==4.0.1
+
+# Factory/fixtures
+factory-boy==3.3.1
+faker==33.1.0

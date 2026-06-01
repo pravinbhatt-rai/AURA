@@ -1,0 +1,32 @@
+[flake8]
+max-line-length = 100
+max-doc-length = 120
+extend-ignore =
+    # E501: line too long (handled by black)
+    E501,
+    # W503: line break before binary operator
+    W503,
+    # E203: whitespace before ':' (handled by black)
+    E203,
+    # B008: do not perform function calls in default argument values
+    # (FastAPI uses Depends() in defaults — this is intentional)
+    B008,
+    # B904: use raise from (sometimes overly strict)
+    B904,
+per-file-ignores =
+    # Allow unused imports in __init__.py files
+    __init__.py: F401
+    # Allow star imports in alembic
+    alembic/env.py: F401, F811
+    # Test files can use bare asserts, magic numbers, etc.
+    tests/*: S101, S105, S106, PLR2004
+exclude =
+    .git,
+    __pycache__,
+    .mypy_cache,
+    .pytest_cache,
+    .venv,
+    venv,
+    alembic/versions,
+    coverage_html,
+    *.egg-info
