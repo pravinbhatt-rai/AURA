@@ -8,7 +8,7 @@ from collections import defaultdict
 from typing import Any, Optional
 
 import structlog
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.deps import get_current_active_user, get_session
@@ -142,6 +142,7 @@ def _simple_rate_check(user_id: uuid.UUID) -> None:
 )
 async def import_repository(
     data: RepositoryImportRequest,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_active_user),
     session: AsyncSession = Depends(get_session),
 ) -> RepositoryResponse:
@@ -183,23 +184,33 @@ async def import_repository(
         }
     )
 
-    # Enqueue the ingestion pipeline
+    # Enqueue the ingestion pipeline (Celery with BackgroundTasks fallback)
+    celery_queued = False
     try:
         celery_app.send_task(
-            "src.workers.ingestion_tasks.ingestion_pipeline_task",
-            kwargs={
-                "repository_id": str(repo.id),
-                "github_url": data.github_url,
-                "branch": branch,
-            },
-            queue="ingestion",
+            "repository.pipeline.full",
+            kwargs={"repository_id": str(repo.id)},
+            queue="repository_processing",
         )
+        celery_queued = True
     except Exception as exc:
         logger.warning(
-            "Failed to enqueue ingestion task — repository created but not yet processing",
+            "Celery unavailable — falling back to BackgroundTasks for ingestion",
             repository_id=str(repo.id),
             error=str(exc),
         )
+
+    if not celery_queued:
+        async def _run_ingestion(repo_id: str) -> None:
+            from src.core.database.session import AsyncSessionFactory
+            from src.services.intelligence.ingestion_service import IngestionService
+            async with AsyncSessionFactory() as bg_session:
+                try:
+                    await IngestionService(bg_session).ingest(uuid.UUID(repo_id))
+                except Exception as e:
+                    logger.error("BackgroundTasks ingestion failed", repo_id=repo_id, error=str(e))
+
+        background_tasks.add_task(_run_ingestion, str(repo.id))
 
     logger.info(
         "Repository import initiated",
@@ -559,14 +570,9 @@ async def reindex_repository(
 
     try:
         celery_app.send_task(
-            "src.workers.ingestion_tasks.ingestion_pipeline_task",
-            kwargs={
-                "repository_id": str(repo.id),
-                "github_url": repo.github_url,
-                "branch": repo.github_default_branch or "main",
-                "force_reindex": True,
-            },
-            queue="ingestion",
+            "repository.pipeline.full",
+            kwargs={"repository_id": str(repo.id)},
+            queue="repository_processing",
         )
     except Exception as exc:
         logger.warning(
@@ -749,9 +755,9 @@ async def delete_repository(
     # Enqueue async vector cleanup
     try:
         celery_app.send_task(
-            "src.workers.ingestion_tasks.cleanup_repository_vectors_task",
+            "repository.cleanup",
             kwargs={"repository_id": str(repo.id)},
-            queue="ingestion",
+            queue="repository_processing",
         )
     except Exception as exc:
         logger.warning(
@@ -874,14 +880,12 @@ async def _handle_push_event(payload: dict[str, Any], session: AsyncSession) -> 
 
     try:
         celery_app.send_task(
-            "src.workers.ingestion_tasks.ingestion_pipeline_task",
+            "repository.pipeline.incremental",
             kwargs={
                 "repository_id": str(db_repo.id),
-                "github_url": html_url,
-                "branch": branch,
-                "commit_sha": after_sha,
+                "changed_files": None,
             },
-            queue="ingestion",
+            queue="repository_processing",
         )
         logger.info(
             "Incremental reindex triggered by push",

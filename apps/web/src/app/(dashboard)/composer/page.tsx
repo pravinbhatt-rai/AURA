@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import {
   Wand2, Plus, X, Loader2, Sparkles, CheckCircle2, AlertTriangle,
   Bot, Zap, Wrench, Brain, ArrowRight, Download, DollarSign,
@@ -228,10 +228,26 @@ export default function ComposerPage() {
   // Agent builder
   const [composerName, setComposerName] = useState("");
   const [agents, setAgents] = useState<AgentInput[]>([makeAgent(), makeAgent()]);
+  const [availableRepos, setAvailableRepos] = useState<{id: string; name: string; frameworks: string[]}[]>([]);
 
   // Compose
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<CompositionResult | null>(null);
+
+  // Load existing repos from the project so users can pick real agents
+  useEffect(() => {
+    if (!projectId) return;
+    apiClient.get(`/repositories?project_id=${projectId}&size=50`)
+      .then(res => {
+        const items = res.data?.items ?? res.data ?? [];
+        setAvailableRepos(
+          (items as {id: string; name: string; detectedFrameworks?: string[]}[])
+            .filter(r => r.id && r.name)
+            .map(r => ({ id: r.id, name: r.name, frameworks: r.detectedFrameworks ?? [] }))
+        );
+      })
+      .catch(() => { /* project might have no repos yet */ });
+  }, [projectId]);
   const [showYaml, setShowYaml] = useState(false);
 
   const addAgent = () => {
@@ -254,17 +270,17 @@ export default function ComposerPage() {
     try {
       const res = await apiClient.post("/composer/preview", { intent: intent.trim() });
       setIntentPreview(res.data);
-      // Auto-fill name and agents from preview
-      if (!composerName) setComposerName(res.data.suggested_name);
-      // Auto-fill agents with suggested agents
-      const suggested = res.data.suggested_agents as string[];
-      if (suggested.length > 0) {
-        const caps = res.data.suggested_capabilities as string[];
-        const newAgents = suggested.map((name: string, i: number) => ({
+      // camelCase transform: suggested_name → suggestedName
+      const suggestedName = res.data.suggestedName ?? res.data.suggested_name;
+      const suggestedAgents = (res.data.suggestedAgents ?? res.data.suggested_agents ?? []) as string[];
+      const suggestedCaps = (res.data.suggestedCapabilities ?? res.data.suggested_capabilities ?? []) as string[];
+      if (!composerName && suggestedName) setComposerName(suggestedName);
+      if (suggestedAgents.length > 0) {
+        const newAgents = suggestedAgents.map((name: string, i: number) => ({
           id: `agent_preview_${i}`,
           name,
           framework: "custom",
-          capabilities: caps.slice(i, i + 2).join(", "),
+          capabilities: suggestedCaps.slice(i * 2, i * 2 + 2).join(", "),
           description: "",
         }));
         setAgents(newAgents);
@@ -304,7 +320,9 @@ export default function ComposerPage() {
         })),
       });
       setResult(res.data);
-      toast.success(`Composed "${composerName}" — Score: ${res.data.score.overall.toFixed(0)}/100 (${res.data.score.grade})`);
+      const score = res.data.score ?? {};
+      toast.success(`Composed "${composerName}" — Score: ${(score.overall ?? 0).toFixed(0)}/100 (${score.grade ?? "?"})`);
+
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Composition failed";
       toast.error(msg);
@@ -401,7 +419,7 @@ export default function ComposerPage() {
               </div>
               <p className="text-xs text-slate-400">{intentPreview.explanation}</p>
               <div className="text-xs text-slate-500">
-                Suggested workflow: {intentPreview.suggested_workflow.join(" → ")}
+                Suggested workflow: {((intentPreview as unknown as Record<string, unknown>).suggestedWorkflow as string[] ?? intentPreview.suggested_workflow ?? []).join(" → ")}
               </div>
             </div>
           )}
@@ -418,6 +436,49 @@ export default function ComposerPage() {
               className="bg-slate-800 border-slate-700 text-slate-100 placeholder:text-slate-600 text-sm"
             />
           </div>
+
+          {/* Pick from existing repos */}
+          {availableRepos.length > 0 && (
+            <div>
+              <label className="text-xs font-medium text-slate-400 uppercase tracking-wider mb-2 block">
+                <GitMerge className="inline h-3 w-3 mr-1 text-green-400" />
+                Pick from your project repos
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {availableRepos.map(repo => (
+                  <button
+                    key={repo.id}
+                    onClick={() => {
+                      setAgents(prev => {
+                        // fill first empty slot, or append
+                        const empty = prev.findIndex(a => !a.name.trim());
+                        const agent: AgentInput = {
+                          id: `repo_${repo.id}`,
+                          name: repo.name,
+                          framework: repo.frameworks[0] ?? "custom",
+                          capabilities: repo.frameworks.join(", "),
+                          description: "",
+                        };
+                        if (empty >= 0) {
+                          const next = [...prev];
+                          next[empty] = agent;
+                          return next;
+                        }
+                        return [...prev, agent];
+                      });
+                      toast.success(`Added "${repo.name}" as source agent`);
+                    }}
+                    className="text-[11px] px-2.5 py-1 rounded-full border border-slate-700 bg-slate-800 text-slate-300 hover:border-green-500/50 hover:text-green-400 transition-colors flex items-center gap-1.5"
+                  >
+                    <Bot className="h-3 w-3" />{repo.name}
+                    {repo.frameworks[0] && (
+                      <span className="text-slate-600">{repo.frameworks[0]}</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Agents */}
           <div>

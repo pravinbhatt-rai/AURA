@@ -168,60 +168,90 @@ export default function ImporterPage() {
         github_url: url.trim(),
         branch: branch.trim() || "main",
       });
-      const jid = res.data.job_id;
+      // camelCase transform: job_id → jobId
+      const jid = res.data.jobId ?? res.data.job_id;
       setJobId(jid);
 
-      // Open SSE stream
-      const token = localStorage.getItem("access_token") || "";
-      const es = new EventSource(`/api/v1/imports/${jid}/stream`);
-      esRef.current = es;
-
-      es.onmessage = (e) => {
-        const data: ImportProgress = JSON.parse(e.data);
-
-        if (data.type === "ping") return;
-
-        if (data.type === "progress" && data.stage) {
-          setCurrentStage(data.stage);
-          setProgressPct(data.progress_pct ?? 0);
-          setStages(prev => {
-            const next = { ...prev };
-            // Mark everything before this stage as done
-            for (const s of ORDERED_STAGES) {
-              if (s === data.stage) { next[s] = "running"; break; }
-              next[s] = "done";
-            }
-            return next;
-          });
+      // Read auth token from Zustand store in localStorage
+      let token = "";
+      try {
+        const stored = localStorage.getItem("aura-auth-storage");
+        if (stored) {
+          const parsed = JSON.parse(stored) as { state?: { accessToken?: string } };
+          token = parsed?.state?.accessToken ?? "";
         }
+      } catch { /* ignore */ }
 
-        if (data.type === "complete") {
-          setProgressPct(100);
-          setStages(prev => {
-            const next = { ...prev };
-            for (const s of ORDERED_STAGES) next[s] = "done";
-            return next;
-          });
-          es.close();
-          setLoading(false);
-          // Fetch report
-          fetchReport(jid);
-          toast.success("Import complete!");
+      // EventSource doesn't support auth headers — use fetch-based SSE instead
+      const apiBase = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+      const streamUrl = `${apiBase}/api/v1/imports/${jid}/stream`;
+
+      const controller = new AbortController();
+      esRef.current = { close: () => controller.abort() } as unknown as EventSource;
+
+      fetch(streamUrl, {
+        headers: { "Authorization": `Bearer ${token}` },
+        signal: controller.signal,
+      }).then(async (response) => {
+        const reader = response.body?.getReader();
+        const decoder = new TextDecoder();
+        if (!reader) { setLoading(false); fetchReport(jid); return; }
+
+        let buf = "";
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const lines = buf.split("\n");
+          buf = lines.pop() ?? "";
+          for (const line of lines) {
+            if (!line.startsWith("data: ")) continue;
+            try {
+              const data: ImportProgress = JSON.parse(line.slice(6));
+              if (data.type === "ping") continue;
+
+              if (data.type === "progress" && data.stage) {
+                setCurrentStage(data.stage);
+                setProgressPct(data.progress_pct ?? 0);
+                setStages(prev => {
+                  const next = { ...prev };
+                  for (const s of ORDERED_STAGES) {
+                    if (s === data.stage) { next[s] = "running"; break; }
+                    next[s] = "done";
+                  }
+                  return next;
+                });
+              }
+
+              if (data.type === "complete") {
+                setProgressPct(100);
+                setStages(prev => {
+                  const next = { ...prev };
+                  for (const s of ORDERED_STAGES) next[s] = "done";
+                  return next;
+                });
+                controller.abort();
+                setLoading(false);
+                fetchReport(jid);
+                toast.success("Import complete!");
+              }
+
+              if (data.type === "error") {
+                controller.abort();
+                setLoading(false);
+                toast.error(data.message ?? "Import failed");
+              }
+            } catch { /* malformed line */ }
+          }
         }
-
-        if (data.type === "error") {
-          es.close();
-          setLoading(false);
-          toast.error(data.message ?? "Import failed");
-        }
-      };
-
-      es.onerror = () => {
-        es.close();
         setLoading(false);
-        // Try fetching report anyway
-        if (jid) fetchReport(jid);
-      };
+        fetchReport(jid);
+      }).catch((err) => {
+        if ((err as { name?: string })?.name !== "AbortError") {
+          setLoading(false);
+          if (jid) fetchReport(jid);
+        }
+      });
 
     } catch (err: unknown) {
       setLoading(false);

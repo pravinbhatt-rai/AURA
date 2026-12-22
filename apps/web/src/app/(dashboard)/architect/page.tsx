@@ -1,484 +1,808 @@
 "use client";
 
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect, useCallback } from "react";
 import {
-  Cpu, Sparkles, ArrowRight, Loader2, CheckCircle,
-  AlertTriangle, Info, DollarSign, Zap, Wrench,
-  Brain, Bot, GitBranch, ChevronDown, ChevronUp,
+  Terminal, Loader2, Download, Send,
+  CheckCircle, Circle, Play, Rocket, FileCode, Code2,
+  Package, FileText, Bot, Cpu, RotateCcw, FlaskConical,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useActiveProject } from "@/hooks/use-active-project";
 import { apiClient } from "@/lib/axios";
 import { toast } from "sonner";
+import JSZip from "jszip";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
-interface DesignResult {
-  sessionId: string;
-  blueprintId: string;
-  requirement: string;
-  domain: string;
-  domainConfidence: number;
-  capabilities: string[];
-  tools: { capability: string; tool: string; name: string; reason: string; costTier: string }[];
-  memorySystems: string[];
-  agents: { name: string; role: string; capabilities: string[]; primaryModel: string; fallbackModel: string }[];
-  workflows: { name: string; displayName: string; steps: { step: string; type: string }[]; hasHumanApproval: boolean; estimatedLatencyMs: number }[];
-  modelAssignments: { role: string; primaryModel: string; fallbackModel: string; reasoning: string; costPer1k: number }[];
-  costEstimate: { toolsMonthlyUsd: number; modelPer1kRequestsUsd: number; estimatedMonthlyAt10kRequests: number; costTips: string[] };
-  scaleEstimate: { agentCount: number; capabilityCount: number; toolCount: number; estimatedP95LatencyMs: number };
-  validationSummary: { passed: boolean; errorCount: number; warningCount: number; infoCount: number; findings: { ruleId: string; severity: string; category: string; message: string; suggestion: string }[] };
-  score: { overall: number; grade: string; cost: number; scalability: number; reliability: number; security: number; maintainability: number; simplicity: number };
-  processingMs: number;
+type Stage =
+  | "start"       // Initial input
+  | "interview"   // LLM asking questions
+  | "planning"    // LLM thinking + planning
+  | "confirming"  // Show plan, wait for approval
+  | "building"    // 15-phase factory running
+  | "running";    // Agent is live, full runtime chat
+
+interface ChatMessage {
+  role: "user" | "assistant" | "system" | "think";
+  content: string;
+  streaming?: boolean;
 }
 
-const formatFixed = (value: number | null | undefined, digits: number, fallback = "0") => (
-  typeof value === "number" && Number.isFinite(value) ? value.toFixed(digits) : fallback
-);
+interface QA { q: string; a: string; }
+interface GeneratedFile { name: string; content: string; }
 
-// ─── Sub-components ───────────────────────────────────────────────────────────
-
-function ScoreRing({ score, grade }: { score: number; grade: string }) {
-  const safeScore = Number.isFinite(score) ? score : 0;
-  const color = safeScore >= 80 ? "text-green-400" : safeScore >= 60 ? "text-amber-400" : "text-red-400";
-  const stroke = safeScore >= 80 ? "#4ade80" : safeScore >= 60 ? "#fbbf24" : "#f87171";
-  const r = 36; const circ = 2 * Math.PI * r;
-  const dash = (safeScore / 100) * circ;
-
-  return (
-    <div className="flex flex-col items-center gap-1">
-      <div className="relative w-24 h-24">
-        <svg viewBox="0 0 88 88" className="w-24 h-24 -rotate-90">
-          <circle cx="44" cy="44" r={r} fill="none" stroke="#1e293b" strokeWidth="8" />
-          <circle cx="44" cy="44" r={r} fill="none" stroke={stroke} strokeWidth="8"
-            strokeDasharray={`${dash} ${circ}`} strokeLinecap="round" />
-        </svg>
-        <div className="absolute inset-0 flex flex-col items-center justify-center">
-          <span className={cn("text-2xl font-bold", color)}>{formatFixed(safeScore, 0)}</span>
-          <span className={cn("text-sm font-medium", color)}>{grade}</span>
-        </div>
-      </div>
-      <span className="text-xs text-slate-400">Design Score</span>
-    </div>
-  );
+interface PhaseState {
+  id: number;
+  label: string;
+  status: "idle" | "active" | "done";
 }
 
-function ScoreBar({ label, value, color = "bg-violet-500" }: { label: string; value: number; color?: string }) {
-  const safeValue = Number.isFinite(value) ? value : 0;
-  return (
-    <div className="space-y-1">
-      <div className="flex justify-between text-xs">
-        <span className="text-slate-400">{label}</span>
-        <span className="text-slate-300 font-mono">{formatFixed(safeValue, 0)}</span>
-      </div>
-      <div className="h-1.5 bg-slate-700 rounded-full">
-        <div className={cn("h-1.5 rounded-full transition-all", color)} style={{ width: `${safeValue}%` }} />
-      </div>
-    </div>
-  );
-}
-
-function FindingCard({ f }: { f: DesignResult["validationSummary"]["findings"][0] }) {
-  const icons = { error: AlertTriangle, warning: AlertTriangle, info: Info };
-  const colors = { error: "border-red-500/30 bg-red-500/5 text-red-400", warning: "border-amber-500/30 bg-amber-500/5 text-amber-400", info: "border-blue-500/30 bg-blue-500/5 text-blue-400" };
-  const Icon = icons[f.severity as keyof typeof icons] ?? Info;
-  const color = colors[f.severity as keyof typeof colors] ?? colors.info;
-
-  return (
-    <div className={cn("rounded-lg border px-3 py-2.5", color.split(" ").slice(0, 2).join(" "))}>
-      <div className="flex items-start gap-2">
-        <Icon className={cn("h-4 w-4 shrink-0 mt-0.5", color.split(" ")[2])} />
-        <div>
-          <p className="text-xs font-medium text-slate-200">{f.message}</p>
-          {f.suggestion && <p className="text-[10px] text-slate-500 mt-0.5">💡 {f.suggestion}</p>}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// ─── Main page ────────────────────────────────────────────────────────────────
-
-const EXAMPLE_PROMPTS = [
-  "Build a doctor appointment scheduling system with SMS reminders",
-  "AI stock trading assistant with risk management and signals",
-  "Customer support chatbot with ticket routing and escalation",
-  "Research assistant that finds papers and generates citations",
-  "DevOps agent that monitors deployments and sends alerts",
-  "Legal contract review system with compliance checking",
+const BUILD_PHASES: PhaseState[] = [
+  { id: 1,  label: "Discovery",    status: "idle" },
+  { id: 2,  label: "Requirements", status: "idle" },
+  { id: 3,  label: "Research",     status: "idle" },
+  { id: 4,  label: "Architecture", status: "idle" },
+  { id: 5,  label: "Commands",     status: "idle" },
+  { id: 6,  label: "Agent Core",   status: "idle" },
+  { id: 7,  label: "CLI",          status: "idle" },
+  { id: 8,  label: "Telegram",     status: "idle" },
+  { id: 9,  label: "Memory",       status: "idle" },
+  { id: 10, label: "Tools",        status: "idle" },
+  { id: 11, label: "REST API",     status: "idle" },
+  { id: 12, label: "Docker",       status: "idle" },
+  { id: 13, label: "Validation",   status: "idle" },
+  { id: 14, label: "Deployment",   status: "idle" },
+  { id: 15, label: "Complete",     status: "idle" },
 ];
+
+function fileIcon(name: string) {
+  if (name.endsWith(".py"))  return <FileCode className="h-3 w-3 text-blue-400" />;
+  if (name.endsWith(".md"))  return <FileText className="h-3 w-3 text-green-400" />;
+  if (name === "Dockerfile") return <Package className="h-3 w-3 text-cyan-400" />;
+  if (name.endsWith(".yml") || name.endsWith(".yaml")) return <Code2 className="h-3 w-3 text-amber-400" />;
+  return <FileText className="h-3 w-3 text-slate-400" />;
+}
+
+// ─── Main ─────────────────────────────────────────────────────────────────────
 
 export default function ArchitectPage() {
   const { projectId } = useActiveProject();
-  const [requirement, setRequirement] = useState("");
-  const [options, setOptions] = useState({ preferLocal: false, preferOpenSource: false, costSensitive: false, requireHumanApproval: false });
-  const [isDesigning, setIsDesigning] = useState(false);
-  const [result, setResult] = useState<DesignResult | null>(null);
-  const [activeTab, setActiveTab] = useState<"overview" | "tools" | "memory" | "models" | "workflows" | "validation">("overview");
-  const [showOptions, setShowOptions] = useState(false);
-  const resultRef = useRef<HTMLDivElement>(null);
 
-  const handleDesign = async () => {
-    if (!requirement.trim() || !projectId) return;
-    setIsDesigning(true);
-    setResult(null);
+  // ── Global state ──────────────────────────────────────────────────────────
+  const [stage, setStage] = useState<Stage>("start");
 
+  // Start input
+  const [initDesc, setInitDesc] = useState("");
+
+  // Interview
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [qaHistory, setQaHistory] = useState<QA[]>([]);
+  const [currentQuestion, setCurrentQuestion] = useState("");
+  const [input, setInput] = useState("");
+  const [aiWorking, setAiWorking] = useState(false);
+
+  // Planning
+  const [planText, setPlanText] = useState("");
+  const [agentName, setAgentName] = useState("");
+  const [, setPlanThinking] = useState("");
+
+  // Builder
+  const [phases, setPhases] = useState<PhaseState[]>(BUILD_PHASES.map(p => ({ ...p })));
+  const [buildLogs, setBuildLogs] = useState<string[]>([]);
+  const [files, setFiles] = useState<GeneratedFile[]>([]);
+  const [selectedFile, setSelectedFile] = useState<string | null>(null);
+  const [streamingFile, setStreamingFile] = useState("");
+  const [builderOpen, setBuilderOpen] = useState(false);
+
+  // Runtime
+  const [deployJson, setDeployJson] = useState<Record<string, unknown> | null>(null);
+  const [runtimeHistory, setRuntimeHistory] = useState<{ role: string; content: string }[]>([]);
+
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const logsEndRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const fileBuffers = useRef<Record<string, string[]>>({});
+
+  const apiBase = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+
+  const getToken = useCallback(() => {
     try {
-      const r = await apiClient.post("/architect/design", {
-        projectId,
-        requirement: requirement.trim(),
-        preferLocal: options.preferLocal,
-        preferOpenSource: options.preferOpenSource,
-        costSensitive: options.costSensitive,
-        requireHumanApproval: options.requireHumanApproval,
-      });
-      setResult(r.data as DesignResult);
-      setTimeout(() => resultRef.current?.scrollIntoView({ behavior: "smooth" }), 100);
-    } catch {
-      toast.error("Architecture design failed");
-    } finally {
-      setIsDesigning(false);
+      const s = localStorage.getItem("aura-auth-storage");
+      return s ? (JSON.parse(s) as { state?: { accessToken?: string } }).state?.accessToken ?? "" : "";
+    } catch { return ""; }
+  }, []);
+
+  useEffect(() => { messagesEndRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages]);
+  useEffect(() => { logsEndRef.current?.scrollIntoView({ behavior: "smooth" }); }, [buildLogs]);
+
+  const addMsg = (role: ChatMessage["role"], content: string, streaming = false) => {
+    setMessages(prev => [...prev, { role, content, streaming }]);
+  };
+
+  const updateLastMsg = (content: string, done = false) => {
+    setMessages(prev => {
+      const next = [...prev];
+      const last = next[next.length - 1];
+      if (last?.streaming) next[next.length - 1] = { ...last, content, streaming: !done };
+      return next;
+    });
+  };
+
+  // ── Stream helper ─────────────────────────────────────────────────────────
+  const streamSSE = async (
+    endpoint: string,
+    body: Record<string, unknown>,
+    onEvent: (evt: Record<string, unknown>) => void,
+  ) => {
+    const resp = await fetch(`${apiBase}/api/v1/architect/${endpoint}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": `Bearer ${getToken()}` },
+      body: JSON.stringify(body),
+    });
+    if (!resp.ok) throw new Error(`${resp.status} ${resp.statusText}`);
+    const reader = resp.body?.getReader();
+    const decoder = new TextDecoder();
+    if (!reader) return;
+    let buf = "";
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split("\n");
+      buf = lines.pop() ?? "";
+      for (const line of lines) {
+        if (!line.startsWith("data: ")) continue;
+        try { onEvent(JSON.parse(line.slice(6))); } catch { /* skip */ }
+      }
     }
   };
 
+  // ── STAGE: start ──────────────────────────────────────────────────────────
+  const beginInterview = async () => {
+    if (!initDesc.trim()) return;
+    setStage("interview");
+    setMessages([
+      { role: "system", content: `Building: **${initDesc}**` },
+      { role: "assistant", content: "Let me understand your requirements before we start building. I'll ask a few targeted questions.", streaming: false },
+    ]);
+    setAiWorking(true);
+    try {
+      await askNextQuestion([]);
+    } finally {
+      setAiWorking(false);
+    }
+  };
+
+  const askNextQuestion = async (currentQA: QA[]) => {
+    setAiWorking(true);
+    addMsg("assistant", "", true);
+    let question = "";
+
+    await streamSSE("interview", { description: initDesc, previous_answers: currentQA }, (evt) => {
+      const e = evt as { type: string; content: string };
+      if (e.type === "think") { updateLastMsg(`*${e.content}*`); }
+      if (e.type === "question") {
+        question = e.content;
+        updateLastMsg(e.content, true);
+        setCurrentQuestion(e.content);
+      }
+      if (e.type === "summary") {
+        question = "__summary__";
+        updateLastMsg(e.content, true);
+        setCurrentQuestion("__summary__");
+      }
+    });
+
+    if (question === "__summary__") {
+      addMsg("assistant", "I have everything I need. Let me create a build plan now.", false);
+      setStage("planning");
+      await runPlanning(currentQA);
+    }
+    setAiWorking(false);
+  };
+
+  // ── STAGE: interview ──────────────────────────────────────────────────────
+  const submitAnswer = async () => {
+    if (!input.trim() || aiWorking) return;
+    const answer = input.trim();
+    setInput("");
+    addMsg("user", answer);
+    const newQA = [...qaHistory, { q: currentQuestion, a: answer }];
+    setQaHistory(newQA);
+    await askNextQuestion(newQA);
+  };
+
+  // ── STAGE: planning ───────────────────────────────────────────────────────
+  const runPlanning = async (qa: QA[]) => {
+    setStage("planning");
+    addMsg("assistant", "", true);
+    let thinkBuf = "";
+    let planBuf = "";
+    let tokenBuf = "";
+
+    await streamSSE("plan", { description: initDesc, answers: qa }, (evt) => {
+      const e = evt as { type?: string; content?: string };
+      if (e.type === "token") {
+        tokenBuf += e.content ?? "";
+        updateLastMsg(`\`\`\`thinking\n${tokenBuf}\n\`\`\``);
+      }
+      if (e.type === "thinking") { thinkBuf = e.content ?? ""; setPlanThinking(thinkBuf); }
+      if (e.type === "plan") {
+        planBuf = e.content ?? "";
+        setPlanText(planBuf);
+        updateLastMsg(`**My plan:**\n\`\`\`\n${planBuf}\n\`\`\``, true);
+      }
+      if (e.type === "agent_name" && e.content) { setAgentName(e.content); }
+    });
+
+    addMsg("assistant", "Does this look right? Type **build** to start, or tell me what to change.", false);
+    setStage("confirming");
+  };
+
+  // ── STAGE: confirming ─────────────────────────────────────────────────────
+  const handleConfirmInput = async () => {
+    if (!input.trim() || aiWorking) return;
+    const val = input.trim().toLowerCase();
+    setInput("");
+    addMsg("user", val);
+
+    if (val === "build" || val === "yes" || val === "go" || val === "ok" || val === "start") {
+      addMsg("assistant", `Starting build of **${agentName || "your agent"}**. Opening builder terminal…`, false);
+      setBuilderOpen(true);
+      setStage("building");
+      await runFactory();
+    } else {
+      // User wants changes — restart planning with the feedback
+      const revised = [...qaHistory, { q: "Revision request", a: val }];
+      setQaHistory(revised);
+      addMsg("assistant", "Got it, revising the plan…", false);
+      setStage("planning");
+      await runPlanning(revised);
+    }
+  };
+
+  // ── STAGE: building ───────────────────────────────────────────────────────
+  const runFactory = async () => {
+    setBuildLogs([]);
+    setFiles([]);
+    setPhases(BUILD_PHASES.map(p => ({ ...p })));
+    fileBuffers.current = {};
+
+    const addLog = (text: string) => setBuildLogs(prev => [...prev, text]);
+
+    try {
+      await streamSSE("factory", {
+        project_id: projectId ?? "00000000-0000-0000-0000-000000000000",
+        description: initDesc,
+        include_telegram: true,
+        include_rest: true,
+        scale: "single",
+      }, (evt) => {
+        const e = evt as { phase?: number; label?: string; type?: string; content?: string; filename?: string; agent_name?: string; deploy_json?: Record<string, unknown> };
+
+        if (e.phase) {
+          setPhases(prev => prev.map(p => {
+            if (p.id === e.phase) return { ...p, status: "active" };
+            if (p.id < (e.phase ?? 0)) return { ...p, status: "done" };
+            return p;
+          }));
+        }
+
+        if (e.type === "log" && e.content) addLog(e.content);
+
+        if (e.type === "token" && e.filename) {
+          setStreamingFile(e.filename);
+          const key = e.filename;
+          if (!fileBuffers.current[key]) fileBuffers.current[key] = [];
+          fileBuffers.current[key].push(e.content ?? "");
+          const full = fileBuffers.current[key].join("");
+          setFiles(prev => {
+            const idx = prev.findIndex(f => f.name === key);
+            if (idx >= 0) { const n = [...prev]; n[idx] = { name: key, content: full }; return n; }
+            return [...prev, { name: key, content: full }];
+          });
+          setSelectedFile(sf => sf ?? key);
+        }
+
+        if (e.type === "file" && e.filename && e.content) {
+          setStreamingFile("");
+          setFiles(prev => {
+            const idx = prev.findIndex(f => f.name === e.filename!);
+            if (idx >= 0) { const n = [...prev]; n[idx] = { name: e.filename!, content: e.content! }; return n; }
+            return [...prev, { name: e.filename!, content: e.content! }];
+          });
+          setSelectedFile(sf => sf ?? e.filename!);
+        }
+
+        if (e.type === "done") {
+          setPhases(prev => prev.map(p => ({ ...p, status: "done" })));
+          if (e.agent_name) setAgentName(e.agent_name);
+          if (e.deploy_json) setDeployJson(e.deploy_json);
+          setStreamingFile("");
+          addLog("");
+          addLog("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
+          addLog(`  ${e.agent_name ?? agentName} is READY`);
+          addLog("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
+
+          setStage("running");
+          addMsg("assistant", [
+            `✅ **${e.agent_name ?? agentName} is built and ready.**`,
+            "",
+            "You can now talk to your agent directly here. Try:",
+            "- `/start` — Initialize the agent",
+            "- `/status` — Show runtime status",
+            "- `/help` — List all commands",
+            "- `/task <anything>` — Execute a task",
+            "",
+            "Or just type naturally — I'll handle it.",
+          ].join("\n"), false);
+        }
+      });
+    } catch (e: unknown) {
+      addLog(`Error: ${e instanceof Error ? e.message : String(e)}`);
+      toast.error("Build failed");
+      setStage("confirming");
+    }
+  };
+
+  // ── STAGE: running — chat with the agent ──────────────────────────────────
+  const sendRuntimeMessage = async () => {
+    if (!input.trim() || aiWorking) return;
+    const msg = input.trim();
+    setInput("");
+    addMsg("user", msg);
+    setAiWorking(true);
+    addMsg("assistant", "", true);
+    let buf = "";
+
+    const newHistory = [...runtimeHistory, { role: "user", content: msg }];
+    setRuntimeHistory(newHistory);
+
+    try {
+      await streamSSE("runtime-chat", {
+        message: msg,
+        agent_name: agentName || "agent",
+        agent_description: initDesc,
+        agent_plan: planText,
+        history: newHistory.slice(-10),
+      }, (evt) => {
+        const e = evt as { content?: string; done?: boolean };
+        if (e.content) {
+          buf += e.content;
+          updateLastMsg(buf);
+        }
+        if (e.done) {
+          updateLastMsg(buf, true);
+          setRuntimeHistory(prev => [...prev, { role: "assistant", content: buf }]);
+        }
+      });
+    } catch {
+      updateLastMsg("Agent unreachable.", true);
+    } finally {
+      setAiWorking(false);
+    }
+  };
+
+  const handleSend = () => {
+    if (stage === "interview") submitAnswer();
+    else if (stage === "confirming") handleConfirmInput();
+    else if (stage === "running") sendRuntimeMessage();
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSend(); }
+  };
+
+  const reset = () => {
+    setStage("start"); setInitDesc(""); setMessages([]); setQaHistory([]);
+    setCurrentQuestion(""); setInput(""); setPlanText(""); setAgentName("");
+    setPlanThinking(""); setPhases(BUILD_PHASES.map(p => ({ ...p, status: "idle" })));
+    setBuildLogs([]); setFiles([]); setSelectedFile(null); setStreamingFile("");
+    setBuilderOpen(false); setDeployJson(null); setRuntimeHistory([]);
+    fileBuffers.current = {};
+  };
+
+  // ── Download all files as a zip ───────────────────────────────────────────
+  const downloadAll = async () => {
+    if (files.length === 0) { toast.error("No files to download yet"); return; }
+    try {
+      const zip = new JSZip();
+      const folder = zip.folder(agentName || "agent") ?? zip;
+      files.forEach(({ name, content }) => folder.file(name, content));
+      const blob = await zip.generateAsync({ type: "blob", compression: "DEFLATE" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `${agentName || "agent"}.zip`;
+      a.click();
+      toast.success(`Downloaded ${files.length} files as ${agentName || "agent"}.zip`);
+    } catch (e: unknown) {
+      // Fallback: sequential single-file downloads with delay
+      toast.error("Zip failed, downloading individually…");
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        if (!f) continue;
+        await new Promise(r => setTimeout(r, i * 300));
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(new Blob([f.content], { type: "text/plain" }));
+        a.download = f.name; a.click();
+      }
+    }
+  };
+
+  // ── Deploy to Aura ────────────────────────────────────────────────────────
+  const [deploying, setDeploying] = useState(false);
+  const [deployedUrl, setDeployedUrl] = useState<string>("");
+
+  const deployNow = async () => {
+    if (!projectId) { toast.error("Select a project first"); return; }
+    setDeploying(true);
+    try {
+      // Build a proper CreateDeploymentBody payload
+      // Spread deployJson first, then override critical fields with live values
+      const payload = Object.assign(
+        {
+          framework: "custom",
+          deployment_type: "service",
+          sandbox_profile: "tool_user",
+          tool_names: [] as string[],
+          memory_scopes: ["workspace"],
+          replica_count: 1,
+        },
+        deployJson ?? {},
+        {
+          // Always override with correct live values
+          project_id: projectId,
+          agent_name: agentName || "generated-agent",
+          description: initDesc.slice(0, 200),
+        }
+      );
+      const r = await apiClient.post("/deployments", payload);
+      const url: string = r.data?.publicUrl ?? r.data?.public_url ?? r.data?.endpoint_url ?? "";
+      setDeployedUrl(url || agentName);
+      addMsg("assistant", [
+        `✅ **${agentName} deployed successfully!**`,
+        url ? `\n🌐 Endpoint: \`${url}\`` : "",
+        `\nDeployment ID: \`${r.data?.deploymentId ?? r.data?.id ?? "created"}\``,
+        `\nYou can now interact with it here or hit the endpoint directly.`,
+      ].filter(Boolean).join(""), false);
+      toast.success(`Deployed: ${url || agentName}`);
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : "Deploy failed";
+      toast.error(msg);
+      addMsg("assistant", `❌ Deploy failed: ${msg}\n\nYou can still run the agent locally:\n\`\`\`\ndocker-compose up -d\npython -m cli\n\`\`\``, false);
+    } finally {
+      setDeploying(false);
+    }
+  };
+
+  // ── Quick-test the agent inline ───────────────────────────────────────────
+  const runQuickTest = async () => {
+    if (aiWorking) return;
+    // Send /start directly as a runtime message
+    addMsg("user", "/start");
+    setAiWorking(true);
+    addMsg("assistant", "", true);
+    let buf = "";
+    const newHistory = [...runtimeHistory, { role: "user", content: "/start" }];
+    setRuntimeHistory(newHistory);
+    try {
+      await streamSSE("runtime-chat", {
+        message: "/start",
+        agent_name: agentName || "agent",
+        agent_description: initDesc,
+        agent_plan: planText,
+        history: newHistory.slice(-10),
+      }, (evt) => {
+        const e = evt as { content?: string; done?: boolean };
+        if (e.content) { buf += e.content; updateLastMsg(buf); }
+        if (e.done) {
+          updateLastMsg(buf, true);
+          setRuntimeHistory(prev => [...prev, { role: "assistant", content: buf }]);
+        }
+      });
+    } catch { updateLastMsg("Agent test failed.", true); }
+    finally { setAiWorking(false); }
+  };
+
+  const selectedContent = files.find(f => f.name === selectedFile)?.content ?? "";
+
+  // ─── RENDER ──────────────────────────────────────────────────────────────
+
+  const stageLabel: Record<Stage, string> = {
+    start: "Aura Architect v2", interview: "Interview",
+    planning: "Planning", confirming: "Plan Review",
+    building: "Building", running: "Runtime",
+  };
+
   return (
-    <div className="space-y-8 animate-fade-in max-w-5xl mx-auto">
-      {/* Header */}
-      <div className="text-center space-y-3">
-        <div className="flex items-center justify-center gap-3 mb-2">
-          <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-violet-600 to-indigo-600 shadow-lg shadow-violet-500/30">
-            <Cpu className="h-7 w-7 text-white" />
+    <div className="flex h-full bg-[#080d18] font-mono overflow-hidden">
+
+      {/* ══ LEFT: Chat panel ══════════════════════════════════════════════════ */}
+      <div className={cn(
+        "flex flex-col transition-all duration-500 border-r border-slate-800",
+        builderOpen ? "w-[420px] shrink-0" : "flex-1",
+      )}>
+
+        {/* Header */}
+        <div className="border-b border-slate-800 px-4 py-3 flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2.5">
+            <div className="h-7 w-7 rounded-lg bg-gradient-to-br from-violet-600 to-indigo-600 flex items-center justify-center">
+              <Cpu className="h-4 w-4 text-white" />
+            </div>
+            <span className="text-sm font-semibold text-slate-100">{stageLabel[stage]}</span>
+            {stage === "running" && agentName && (
+              <span className="text-[10px] text-green-400 bg-green-500/10 border border-green-500/20 rounded-full px-2 py-0.5">
+                {agentName} ● LIVE
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            {stage === "running" && (
+              <>
+                {/* Test agent inline */}
+                <Button onClick={runQuickTest} size="sm" variant="ghost"
+                  className="h-6 text-[11px] text-violet-400 hover:bg-violet-500/10 px-2 border border-violet-500/20">
+                  <FlaskConical className="h-3 w-3 mr-1" />Test
+                </Button>
+                {/* Deploy to Aura */}
+                <Button onClick={deployNow} disabled={deploying} size="sm"
+                  className="bg-green-700 hover:bg-green-600 h-6 text-[11px] px-2">
+                  {deploying
+                    ? <Loader2 className="h-3 w-3 animate-spin mr-1" />
+                    : <Rocket className="h-3 w-3 mr-1" />}
+                  {deployedUrl ? "Re-deploy" : "Deploy"}
+                </Button>
+                {/* Download zip */}
+                <Button onClick={downloadAll} size="sm" variant="ghost"
+                  className="h-6 text-[11px] text-slate-500 px-2">
+                  <Download className="h-3 w-3 mr-1" />.zip
+                </Button>
+              </>
+            )}
+            {stage === "building" && files.length > 0 && (
+              <Button onClick={downloadAll} size="sm" variant="ghost"
+                className="h-6 text-[11px] text-slate-600 px-2">
+                <Download className="h-3 w-3 mr-1" />{files.length} files
+              </Button>
+            )}
+            {stage !== "start" && (
+              <Button onClick={reset} size="sm" variant="ghost"
+                className="h-6 text-[11px] text-slate-600 px-2">
+                <RotateCcw className="h-3 w-3" />
+              </Button>
+            )}
           </div>
         </div>
-        <h1 className="text-3xl font-bold text-white">Agent Architect</h1>
-        <p className="text-slate-400 text-sm max-w-lg mx-auto">
-          Describe your AI agent system in plain language. Aura designs the complete architecture —
-          capabilities, tools, memory, models, workflows — in under 1ms. No guessing.
-        </p>
-      </div>
 
-      {/* Input */}
-      <div className="rounded-2xl border border-slate-700 bg-slate-900 p-6 space-y-4">
-        <textarea
-          value={requirement}
-          onChange={(e) => setRequirement(e.target.value)}
-          placeholder="Describe your agent system... e.g. 'Build a doctor appointment system with SMS reminders and calendar integration'"
-          rows={4}
-          className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-3 text-sm text-white placeholder-slate-500 resize-none focus:outline-none focus:border-violet-500/60 focus:ring-1 focus:ring-violet-500/20"
-          disabled={isDesigning}
-          onKeyDown={(e) => e.key === "Enter" && e.ctrlKey && handleDesign()}
-        />
-
-        {/* Examples */}
-        <div className="flex flex-wrap gap-2">
-          {EXAMPLE_PROMPTS.map((p) => (
-            <button key={p} onClick={() => setRequirement(p)}
-              className="text-[11px] bg-slate-800 border border-slate-700 hover:border-violet-500/50 text-slate-400 hover:text-violet-300 rounded-full px-3 py-1 transition-colors">
-              {p.slice(0, 40)}…
-            </button>
-          ))}
-        </div>
-
-        {/* Options toggle */}
-        <button onClick={() => setShowOptions(!showOptions)}
-          className="flex items-center gap-1.5 text-xs text-slate-500 hover:text-slate-300 transition-colors">
-          {showOptions ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-          Design options
-        </button>
-
-        {showOptions && (
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            {[
-              { key: "preferLocal", label: "Prefer Local LLM", desc: "Use Ollama models" },
-              { key: "preferOpenSource", label: "Open Source Tools", desc: "Prefer OSS tools" },
-              { key: "costSensitive", label: "Cost Optimised", desc: "Minimise API costs" },
-              { key: "requireHumanApproval", label: "Human Approval", desc: "Add approval steps" },
-            ].map(({ key, label, desc }) => (
-              <button key={key}
-                onClick={() => setOptions(o => ({ ...o, [key]: !o[key as keyof typeof o] }))}
-                className={cn(
-                  "flex flex-col items-start rounded-lg border p-3 text-left transition-all",
-                  options[key as keyof typeof options]
-                    ? "border-violet-500/50 bg-violet-500/10"
-                    : "border-slate-700 hover:border-slate-600",
-                )}>
-                <span className={cn("text-xs font-medium", options[key as keyof typeof options] ? "text-violet-300" : "text-slate-300")}>{label}</span>
-                <span className="text-[10px] text-slate-500 mt-0.5">{desc}</span>
-              </button>
-            ))}
+        {/* ── START state ─────────────────────────────────────────────────── */}
+        {stage === "start" && (
+          <div className="flex-1 flex flex-col items-center justify-center p-6 space-y-6">
+            <div className="text-center space-y-2">
+              <div className="flex items-center justify-center gap-2 mb-4">
+                <Bot className="h-8 w-8 text-violet-400" />
+              </div>
+              <h2 className="text-lg font-bold text-slate-100">Autonomous Agent Factory</h2>
+              <p className="text-xs text-slate-500 max-w-sm">
+                Describe your agent. I'll interview you to understand the requirements,
+                plan the system, then build everything — CLI, Telegram, REST, Docker.
+              </p>
+            </div>
+            <div className="w-full max-w-md space-y-3">
+              <textarea
+                value={initDesc}
+                onChange={e => setInitDesc(e.target.value)}
+                placeholder="What do you want to build? e.g. 'doctor appointment system with SMS and calendar'"
+                rows={3}
+                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2.5 text-sm text-slate-200 placeholder-slate-600 resize-none focus:outline-none focus:border-violet-500/60 font-mono"
+                onKeyDown={e => e.key === "Enter" && e.ctrlKey && beginInterview()}
+              />
+              <div className="flex flex-wrap gap-1.5">
+                {["doctor appointment scheduling", "AI trading assistant", "customer support bot", "research assistant"].map(ex => (
+                  <button key={ex} onClick={() => setInitDesc(ex)}
+                    className="text-[10px] border border-slate-700 hover:border-violet-500/40 text-slate-600 hover:text-violet-400 rounded px-2 py-1 transition-colors">
+                    {ex}
+                  </button>
+                ))}
+              </div>
+              <Button onClick={beginInterview} disabled={!initDesc.trim() || !projectId}
+                className="w-full bg-gradient-to-r from-violet-700 to-indigo-700 hover:from-violet-600 hover:to-indigo-600 font-mono h-9">
+                <Play className="h-4 w-4 mr-2" />Start Interview
+              </Button>
+              <p className="text-[10px] text-slate-700 text-center">Ctrl+Enter to start · Requires a project selected</p>
+            </div>
           </div>
         )}
 
-        <div className="flex items-center justify-between">
-          <p className="text-[10px] text-slate-600">Ctrl+Enter to submit · Processes in &lt;1ms · No LLM calls</p>
-          <Button onClick={handleDesign}
-            disabled={!requirement.trim() || !projectId || isDesigning}
-            className="bg-violet-600 hover:bg-violet-500 gap-2">
-            {isDesigning ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-            {isDesigning ? "Designing..." : "Design System"}
-          </Button>
-        </div>
+        {/* ── Chat messages (interview / planning / confirming / running) ──── */}
+        {stage !== "start" && (
+          <>
+            <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              {messages.map((msg, i) => (
+                <div key={i} className={cn(
+                  "flex",
+                  msg.role === "user" ? "justify-end" : "justify-start",
+                  msg.role === "system" ? "justify-center" : "",
+                )}>
+                  {msg.role === "system" && (
+                    <div className="text-[10px] text-slate-600 bg-slate-800/50 rounded-full px-3 py-1">
+                      {msg.content}
+                    </div>
+                  )}
+                  {msg.role === "user" && (
+                    <div className="bg-violet-600/20 border border-violet-500/30 rounded-xl rounded-tr-sm px-3 py-2 max-w-[80%]">
+                      <p className="text-sm text-slate-200 whitespace-pre-wrap">{msg.content}</p>
+                    </div>
+                  )}
+                  {(msg.role === "assistant" || msg.role === "think") && (
+                    <div className="flex items-start gap-2 max-w-[90%]">
+                      <div className={cn(
+                        "h-6 w-6 rounded-full shrink-0 flex items-center justify-center mt-0.5",
+                        stage === "running" ? "bg-green-600/20" : "bg-violet-600/20",
+                      )}>
+                        {stage === "running"
+                          ? <Bot className="h-3.5 w-3.5 text-green-400" />
+                          : <Cpu className="h-3.5 w-3.5 text-violet-400" />
+                        }
+                      </div>
+                      <div className="space-y-1">
+                        {msg.streaming && !msg.content && (
+                          <div className="flex items-center gap-1 text-slate-500">
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            <span className="text-xs">thinking…</span>
+                          </div>
+                        )}
+                        {msg.content && (
+                          <div className={cn(
+                            "text-sm whitespace-pre-wrap rounded-xl rounded-tl-sm px-3 py-2",
+                            msg.role === "think"
+                              ? "bg-slate-800/50 text-slate-500 italic border border-slate-700/50"
+                              : "bg-slate-800 text-slate-200",
+                          )}>
+                            {/* Render simple bold/code markdown */}
+                            {msg.content.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((part, j) => {
+                              if (part.startsWith("**") && part.endsWith("**"))
+                                return <strong key={j} className="text-slate-100">{part.slice(2, -2)}</strong>;
+                              if (part.startsWith("`") && part.endsWith("`"))
+                                return <code key={j} className="text-violet-300 bg-slate-900 rounded px-1">{part.slice(1, -1)}</code>;
+                              return <span key={j}>{part}</span>;
+                            })}
+                            {msg.streaming && <span className="animate-pulse text-violet-400">▋</span>}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ))}
+              <div ref={messagesEndRef} />
+            </div>
+
+            {/* Input bar */}
+            {(stage === "interview" || stage === "confirming" || stage === "running") && (
+              <div className="border-t border-slate-800 p-3 flex gap-2 shrink-0">
+                <input
+                  ref={inputRef}
+                  value={input}
+                  onChange={e => setInput(e.target.value)}
+                  onKeyDown={handleKeyDown}
+                  disabled={aiWorking}
+                  placeholder={
+                    stage === "interview" ? "Your answer…" :
+                    stage === "confirming" ? "Type 'build' to start, or request changes…" :
+                    `/task … or /help or just type…`
+                  }
+                  className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-200 placeholder-slate-600 focus:outline-none focus:border-violet-500/60 font-mono"
+                />
+                <Button onClick={handleSend}
+                  disabled={aiWorking || !input.trim()}
+                  size="sm" className="bg-violet-700 hover:bg-violet-600 h-9 px-3">
+                  {aiWorking ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                </Button>
+              </div>
+            )}
+
+            {/* Building state — show progress in chat too */}
+            {stage === "building" && (
+              <div className="border-t border-slate-800 p-3 flex items-center gap-2 text-xs text-slate-500 shrink-0">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-violet-400" />
+                <span>Building {agentName || "agent"}… see terminal →</span>
+              </div>
+            )}
+          </>
+        )}
       </div>
 
-      {/* Results */}
-      {result && (
-        <div ref={resultRef} className="space-y-6">
-          {/* Summary header */}
-          <div className="rounded-2xl border border-slate-700 bg-slate-900 p-6">
-            <div className="flex items-start justify-between gap-6 flex-wrap">
-              <div className="space-y-2 flex-1 min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-lg font-bold text-white capitalize">{result.domain.replace(/_/g, " ")} Agent System</span>
-                  <span className="text-[10px] bg-violet-500/20 text-violet-300 rounded-full px-2 py-0.5 font-medium">
-                    {formatFixed(result.domainConfidence != null ? result.domainConfidence * 100 : undefined, 0)}% confidence
-                  </span>
-                  <span className="text-[10px] bg-slate-700 text-slate-400 rounded-full px-2 py-0.5">
-                    {formatFixed(result.processingMs, 1)}ms
-                  </span>
-                </div>
-                <p className="text-xs text-slate-400 italic">&ldquo;{result.requirement.slice(0, 100)}&rdquo;</p>
+      {/* ══ RIGHT: Builder terminal (slides in) ═══════════════════════════════ */}
+      {builderOpen && (
+        <div className="flex-1 flex flex-col overflow-hidden">
 
-                {/* Key stats */}
-                <div className="flex flex-wrap gap-4 mt-3">
-                  {[
-                    { label: "Capabilities", value: result.capabilities.length, icon: Zap, color: "text-violet-400" },
-                    { label: "Agents", value: result.agents.length, icon: Bot, color: "text-blue-400" },
-                    { label: "Tools", value: result.tools.length, icon: Wrench, color: "text-cyan-400" },
-                    { label: "Memory Systems", value: result.memorySystems.length, icon: Brain, color: "text-amber-400" },
-                    { label: "Workflows", value: result.workflows.length, icon: GitBranch, color: "text-green-400" },
-                  ].map(({ label, value, icon: Icon, color }) => (
-                    <div key={label} className="flex items-center gap-1.5">
-                      <Icon className={cn("h-3.5 w-3.5", color)} />
-                      <span className="text-sm font-semibold text-white">{value}</span>
-                      <span className="text-xs text-slate-500">{label}</span>
-                    </div>
-                  ))}
-                </div>
-
-                {/* Validation banner */}
-                {result.validationSummary.errorCount > 0 ? (
-                  <div className="flex items-center gap-2 rounded-lg bg-red-500/10 border border-red-500/30 px-3 py-2 mt-2">
-                    <AlertTriangle className="h-4 w-4 text-red-400" />
-                    <span className="text-xs text-red-300">{result.validationSummary.errorCount} design error(s) detected — review Validation tab</span>
-                  </div>
-                ) : result.validationSummary.warningCount > 0 ? (
-                  <div className="flex items-center gap-2 rounded-lg bg-amber-500/10 border border-amber-500/30 px-3 py-2 mt-2">
-                    <AlertTriangle className="h-4 w-4 text-amber-400" />
-                    <span className="text-xs text-amber-300">{result.validationSummary.warningCount} warning(s) — review Validation tab</span>
-                  </div>
-                ) : (
-                  <div className="flex items-center gap-2 rounded-lg bg-green-500/10 border border-green-500/30 px-3 py-2 mt-2">
-                    <CheckCircle className="h-4 w-4 text-green-400" />
-                    <span className="text-xs text-green-300">All validation checks passed</span>
-                  </div>
-                )}
-              </div>
-
-              {/* Score ring */}
-              <div className="flex flex-col items-center gap-4">
-                <ScoreRing score={result.score.overall} grade={result.score.grade} />
-                <div className="w-40 space-y-2">
-                  <ScoreBar label="Cost" value={result.score.cost} color={result.score.cost >= 70 ? "bg-green-500" : "bg-amber-500"} />
-                  <ScoreBar label="Reliability" value={result.score.reliability} />
-                  <ScoreBar label="Security" value={result.score.security} color="bg-blue-500" />
-                  <ScoreBar label="Scalability" value={result.score.scalability} color="bg-cyan-500" />
-                </div>
-              </div>
+          {/* Builder header */}
+          <div className="border-b border-slate-800 px-4 py-3 flex items-center justify-between shrink-0">
+            <div className="flex items-center gap-2">
+              <Terminal className="h-4 w-4 text-green-400" />
+              <span className="text-sm text-slate-300 font-semibold">Builder Terminal</span>
+              {agentName && <span className="text-[10px] text-slate-600">— {agentName}</span>}
             </div>
+            {files.length > 0 && (
+              <Button onClick={downloadAll} size="sm" variant="ghost"
+                className="h-6 text-[11px] text-slate-500">
+                <Download className="h-3 w-3 mr-1" />Download All ({files.length})
+              </Button>
+            )}
           </div>
 
-          {/* Detail tabs */}
-          <div className="rounded-2xl border border-slate-700 bg-slate-900 overflow-hidden">
-            {/* Tab bar */}
-            <div className="flex border-b border-slate-700/50 overflow-x-auto">
-              {([
-                { id: "overview", label: "Overview" },
-                { id: "tools", label: "Tools" },
-                { id: "memory", label: "Memory" },
-                { id: "models", label: "Models" },
-                { id: "workflows", label: "Workflows" },
-                { id: "validation", label: `Validation ${result.validationSummary.errorCount + result.validationSummary.warningCount > 0 ? "⚠" : "✓"}` },
-              ] as { id: typeof activeTab; label: string }[]).map(({ id, label }) => (
-                <button key={id} onClick={() => setActiveTab(id)}
-                  className={cn(
-                    "px-4 py-3 text-sm font-medium whitespace-nowrap transition-colors border-b-2",
-                    activeTab === id ? "text-violet-300 border-violet-500" : "text-slate-400 border-transparent hover:text-slate-200",
-                  )}>
-                  {label}
-                </button>
+          <div className="flex-1 flex overflow-hidden">
+            {/* Phase list */}
+            <div className="w-[140px] shrink-0 border-r border-slate-800 py-2 overflow-y-auto">
+              {phases.map(p => (
+                <div key={p.id} className={cn(
+                  "flex items-center gap-1.5 px-3 py-1.5 text-[10px] transition-all",
+                  p.status === "done" ? "text-green-400" :
+                  p.status === "active" ? "text-violet-300" : "text-slate-700",
+                )}>
+                  {p.status === "done" ? <CheckCircle className="h-3 w-3 shrink-0" /> :
+                   p.status === "active" ? <Loader2 className="h-3 w-3 animate-spin shrink-0 text-violet-400" /> :
+                   <Circle className="h-3 w-3 shrink-0" />}
+                  <span>{p.id}. {p.label}</span>
+                </div>
               ))}
             </div>
 
-            <div className="p-5">
-              {/* Overview */}
-              {activeTab === "overview" && (
-                <div className="space-y-5">
-                  {/* Capabilities */}
-                  <div>
-                    <h3 className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2 flex items-center gap-1.5">
-                      <Zap className="h-3.5 w-3.5 text-violet-400" /> Capabilities
-                    </h3>
-                    <div className="flex flex-wrap gap-2">
-                      {result.capabilities.map((cap) => (
-                        <span key={cap} className="text-xs bg-violet-500/15 text-violet-300 border border-violet-500/20 rounded-full px-2.5 py-1 font-medium">
-                          {cap.replace(/_/g, " ")}
-                        </span>
-                      ))}
-                    </div>
+            {/* Terminal output + file viewer */}
+            <div className="flex-1 flex flex-col overflow-hidden">
+              {/* Terminal log */}
+              <div className="h-[180px] shrink-0 overflow-y-auto bg-[#060b14] border-b border-slate-800 p-3">
+                {buildLogs.map((log, i) => (
+                  <div key={i} className={cn("text-[11px] font-mono leading-relaxed",
+                    log.startsWith("  ") && log.includes("READY") ? "text-green-400 font-bold" :
+                    log.startsWith("━") ? "text-slate-700" :
+                    log.startsWith("  ✓") || log.startsWith("✓") ? "text-green-400" :
+                    log.startsWith("  ") ? "text-slate-300" :
+                    "text-slate-500",
+                  )}>{log}</div>
+                ))}
+                {streamingFile && (
+                  <div className="text-[11px] text-violet-400 animate-pulse">[llm] writing {streamingFile}… ▋</div>
+                )}
+                <div ref={logsEndRef} />
+              </div>
+
+              {/* File tabs */}
+              {files.length > 0 && (
+                <>
+                  <div className="flex gap-0.5 px-2 pt-2 pb-1 overflow-x-auto border-b border-slate-800 shrink-0">
+                    {files.map(f => (
+                      <button key={f.name} onClick={() => setSelectedFile(f.name)}
+                        className={cn(
+                          "flex items-center gap-1 px-2 py-1 rounded text-[10px] whitespace-nowrap font-mono transition-colors",
+                          selectedFile === f.name
+                            ? "bg-slate-700 text-slate-100"
+                            : "text-slate-600 hover:bg-slate-800 hover:text-slate-300",
+                        )}>
+                        {fileIcon(f.name)}{f.name}
+                        {streamingFile === f.name && <span className="text-violet-400 animate-pulse text-[8px]">●</span>}
+                      </button>
+                    ))}
                   </div>
-
-                  {/* Agents */}
-                  <div>
-                    <h3 className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2 flex items-center gap-1.5">
-                      <Bot className="h-3.5 w-3.5 text-blue-400" /> Agents
-                    </h3>
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      {result.agents.map((agent) => (
-                        <div key={agent.name} className="rounded-xl border border-slate-700 bg-slate-800/50 p-3">
-                          <div className="flex items-center gap-2 mb-2">
-                            <div className="h-7 w-7 flex items-center justify-center rounded-lg bg-blue-500/10 border border-blue-500/20">
-                              <Bot className="h-4 w-4 text-blue-400" />
-                            </div>
-                            <div>
-                              <p className="text-sm font-medium text-white">{agent.name.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())}</p>
-                              <p className="text-[10px] text-slate-500">Model: {agent.primaryModel}</p>
-                            </div>
-                          </div>
-                          <div className="flex flex-wrap gap-1">
-                            {agent.capabilities.slice(0, 3).map((c) => (
-                              <span key={c} className="text-[9px] bg-slate-700 text-slate-400 rounded px-1.5 py-0.5">{c.replace(/_/g, " ")}</span>
-                            ))}
-                            {agent.capabilities.length > 3 && <span className="text-[9px] text-slate-600">+{agent.capabilities.length - 3}</span>}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
+                  <div className="flex-1 overflow-y-auto relative">
+                    <button
+                      onClick={() => {
+                        const f = files.find(f => f.name === selectedFile);
+                        if (!f) return;
+                        const a = document.createElement("a");
+                        a.href = URL.createObjectURL(new Blob([f.content], { type: "text/plain" }));
+                        a.download = selectedFile!; a.click();
+                      }}
+                      className="absolute top-2 right-3 z-10 text-[10px] text-slate-700 hover:text-slate-400 flex items-center gap-1 bg-slate-900 border border-slate-800 rounded px-2 py-1">
+                      <Download className="h-3 w-3" />dl
+                    </button>
+                    <pre className="p-3 text-[11px] text-slate-300 font-mono leading-relaxed whitespace-pre-wrap">
+                      {selectedContent}
+                      {streamingFile === selectedFile && <span className="text-violet-400 animate-pulse">▋</span>}
+                    </pre>
                   </div>
-
-                  {/* Cost estimate */}
-                  <div className="rounded-xl border border-green-500/20 bg-green-500/5 p-4">
-                    <h3 className="text-xs font-semibold text-green-400 uppercase tracking-wider mb-3 flex items-center gap-1.5">
-                      <DollarSign className="h-3.5 w-3.5" /> Cost Estimate
-                    </h3>
-                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 text-xs">
-                      <div><p className="text-slate-500">Tools/month</p><p className="text-white font-semibold">${formatFixed(result.costEstimate?.toolsMonthlyUsd, 0)}</p></div>
-                      <div><p className="text-slate-500">Model per 1k req</p><p className="text-white font-semibold">${formatFixed(result.costEstimate?.modelPer1kRequestsUsd, 3)}</p></div>
-                      <div><p className="text-slate-500">Est. monthly (10k req)</p><p className="text-white font-semibold">${formatFixed(result.costEstimate?.estimatedMonthlyAt10kRequests, 0)}</p></div>
-                    </div>
-                    {result.costEstimate.costTips.length > 0 && (
-                      <div className="mt-2 space-y-1">
-                        {result.costEstimate.costTips.map((tip, i) => (
-                          <p key={i} className="text-[10px] text-green-300">💡 {tip}</p>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* Tools */}
-              {activeTab === "tools" && (
-                <div className="space-y-2">
-                  {result.tools.map((t) => (
-                    <div key={t.capability} className="flex items-center gap-3 rounded-lg border border-slate-700 bg-slate-800/40 px-4 py-3">
-                      <Wrench className="h-4 w-4 text-cyan-400 shrink-0" />
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2">
-                          <p className="text-sm font-medium text-white">{t.name}</p>
-                          <span className={cn("text-[9px] rounded px-1.5 py-0.5 font-medium",
-                            t.costTier === "free" ? "bg-green-500/20 text-green-400" :
-                            t.costTier === "low" ? "bg-blue-500/20 text-blue-400" :
-                            "bg-amber-500/20 text-amber-400"
-                          )}>{t.costTier}</span>
-                        </div>
-                        <p className="text-[10px] text-slate-500">For: {t.capability.replace(/_/g, " ")} · {t.reason}</p>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {/* Memory */}
-              {activeTab === "memory" && (
-                <div className="space-y-2">
-                  {result.memorySystems.map((m) => (
-                    <div key={m} className="flex items-center gap-3 rounded-lg border border-slate-700 bg-slate-800/40 px-4 py-3">
-                      <Brain className="h-4 w-4 text-amber-400 shrink-0" />
-                      <p className="text-sm text-white">{m.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())}</p>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {/* Models */}
-              {activeTab === "models" && (
-                <div className="space-y-3">
-                  {result.modelAssignments.map((a) => (
-                    <div key={a.role} className="rounded-xl border border-slate-700 bg-slate-800/50 p-4">
-                      <div className="flex items-center justify-between mb-2">
-                        <p className="text-sm font-medium text-white capitalize">{a.role.replace(/_/g, " ")}</p>
-                        <span className="text-[10px] text-slate-500">${formatFixed(a.costPer1k, 3)}/1k reqs</span>
-                      </div>
-                      <div className="flex items-center gap-4 text-xs">
-                        <div><span className="text-slate-500">Primary: </span><span className="text-violet-300 font-mono">{a.primaryModel}</span></div>
-                        <div><span className="text-slate-500">Fallback: </span><span className="text-slate-400 font-mono">{a.fallbackModel}</span></div>
-                      </div>
-                      <p className="text-[10px] text-slate-500 mt-1">{a.reasoning}</p>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {/* Workflows */}
-              {activeTab === "workflows" && (
-                <div className="space-y-4">
-                  {result.workflows.map((w) => (
-                    <div key={w.name} className="rounded-xl border border-slate-700 bg-slate-800/50 p-4">
-                      <div className="flex items-center gap-2 mb-3">
-                        <GitBranch className="h-4 w-4 text-green-400" />
-                        <p className="text-sm font-semibold text-white">{w.displayName}</p>
-                        {w.hasHumanApproval && <span className="text-[9px] bg-orange-500/20 text-orange-400 rounded px-1.5 py-0.5">Human Approval</span>}
-                        <span className="text-[9px] text-slate-500 ml-auto">{formatFixed(w.estimatedLatencyMs != null ? w.estimatedLatencyMs / 1000 : undefined, 1)}s est.</span>
-                      </div>
-                      <div className="flex items-center gap-1 flex-wrap">
-                        {w.steps.map((step, i) => (
-                          <div key={i} className="flex items-center gap-1">
-                            <span className={cn(
-                              "text-[10px] rounded px-1.5 py-0.5",
-                              step.type === "human_approval" ? "bg-orange-500/20 text-orange-300" :
-                              step.type === "tool_call" ? "bg-blue-500/20 text-blue-300" :
-                              step.type === "reasoning" ? "bg-violet-500/20 text-violet-300" :
-                              "bg-slate-700 text-slate-400",
-                            )}>
-                              {step.step.replace(/_/g, " ")}
-                            </span>
-                            {i < w.steps.length - 1 && <ArrowRight className="h-2.5 w-2.5 text-slate-600 shrink-0" />}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {/* Validation */}
-              {activeTab === "validation" && (
-                <div className="space-y-3">
-                  <div className="flex items-center gap-4 text-sm">
-                    <span className="text-red-400">{result.validationSummary.errorCount} errors</span>
-                    <span className="text-amber-400">{result.validationSummary.warningCount} warnings</span>
-                    <span className="text-blue-400">{result.validationSummary.infoCount} info</span>
-                    <span className="text-slate-500 ml-auto">Pass rate: {formatFixed(result.validationSummary.errorCount === 0 ? 100 : (1 - result.validationSummary.errorCount / 12) * 100, 0)}%</span>
-                  </div>
-                  {result.validationSummary.findings.length === 0 ? (
-                    <div className="flex items-center gap-2 text-green-400 text-sm">
-                      <CheckCircle className="h-5 w-5" /> All validation checks passed
-                    </div>
-                  ) : (
-                    result.validationSummary.findings.map((f, i) => <FindingCard key={i} f={f} />)
-                  )}
-                </div>
+                </>
               )}
             </div>
           </div>

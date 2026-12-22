@@ -2,7 +2,7 @@
 
 import { use } from 'react'
 import Link from 'next/link'
-import { ChevronLeft, RefreshCw, Loader2, GitBranch, ExternalLink } from 'lucide-react'
+import { ChevronLeft, RefreshCw, Loader2, GitBranch, ExternalLink, AlertTriangle, Info, Terminal } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Badge } from '@/components/ui/badge'
@@ -35,6 +35,7 @@ export default function RepositoryDetailPage({ params }: PageProps) {
 
   const isReady = repo.ingestionStatus === 'ready'
   const isProcessing = !['ready', 'failed'].includes(repo.ingestionStatus)
+  const isPending = repo.ingestionStatus === 'pending'
 
   return (
     <div className="space-y-6">
@@ -102,8 +103,53 @@ export default function RepositoryDetailPage({ params }: PageProps) {
         </div>
       </div>
 
+      {/* Stuck in pending — needs Reindex */}
+      {isPending && (
+        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-4 flex items-start gap-3">
+          <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+          <div className="flex-1 min-w-0">
+            <p className="text-sm font-medium text-amber-300">Processing not started</p>
+            <p className="text-xs text-amber-200/70 mt-1">
+              The repository was queued but the background worker wasn't running when it was imported.
+              Click <strong>Reindex</strong> to start processing now.
+            </p>
+            <div className="mt-3 flex items-center gap-3 flex-wrap">
+              <Button size="sm" onClick={() => reindex(repoId)} disabled={isReindexing}
+                className="bg-amber-600 hover:bg-amber-700 h-7 text-xs">
+                {isReindexing ? <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" /> : <RefreshCw className="h-3.5 w-3.5 mr-1.5" />}
+                Start Processing
+              </Button>
+              <p className="text-[10px] text-amber-300/60">No LLM or external service required — just git + Python</p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* What processing needs */}
+      {(isPending || isProcessing) && (
+        <div className="rounded-lg border border-slate-700 bg-slate-900/60 p-3 flex items-start gap-3">
+          <Info className="h-4 w-4 text-blue-400 shrink-0 mt-0.5" />
+          <div className="text-xs text-slate-400 space-y-1">
+            <p className="font-medium text-slate-300">What happens during processing:</p>
+            <div className="grid grid-cols-2 gap-x-4 gap-y-0.5 mt-1">
+              <p>✅ Git clone — requires internet</p>
+              <p>✅ Code parsing — no LLM needed</p>
+              <p>✅ Framework detection — no LLM</p>
+              <p>✅ Capability extraction — no LLM</p>
+              <p>✅ Knowledge graph — no LLM</p>
+              <p className="text-slate-500">⚙️ Embeddings — needs <code className="text-blue-400">OPENAI_API_KEY</code> (skipped if not set)</p>
+            </div>
+            <p className="text-slate-500 mt-1 flex items-center gap-1">
+              <Terminal className="h-3 w-3" />
+              Embeddings skip gracefully — repo will be <strong className="text-slate-300">Ready</strong> without them.
+              To enable: add <code className="text-blue-400">OPENAI_API_KEY=sk-...</code> to <code className="text-slate-400">apps/api/.env</code>
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Ingestion progress (hidden when ready) */}
-      {isProcessing && (
+      {isProcessing && !isPending && (
         <IngestionProgress repositoryId={repoId} />
       )}
 

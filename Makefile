@@ -1,6 +1,7 @@
 .PHONY: help setup dev dev-tools build test test-api test-web lint lint-api lint-web \
-        format migrate migrate-create seed logs clean shell-api shell-db shell-redis \
-        docker-build docker-push stop restart health check-deps install-hooks
+	format migrate migrate-create seed logs clean shell-api shell-db shell-redis \
+	docker-build docker-push stop restart health check-deps install-hooks \
+	ci cd
 
 # Default target
 .DEFAULT_GOAL := help
@@ -115,6 +116,10 @@ test: ## Run all tests (backend + frontend)
 	@$(MAKE) test-api
 	@$(MAKE) test-web
 
+ci: ## Run pre-merge CI checks locally
+	@$(MAKE) lint
+	@$(MAKE) test
+
 test-api: ## Run backend tests
 	@echo "$(CYAN)Running backend tests...$(RESET)"
 	@$(COMPOSE) -f docker-compose.test.yml run --rm api-test pytest -v --tb=short
@@ -167,6 +172,10 @@ docker-build-api: ## Build API Docker image only
 
 docker-build-web: ## Build web Docker image only
 	@$(COMPOSE) build web
+
+cd: ## Build Docker images locally (CD dry run)
+	@$(MAKE) docker-build-api
+	@$(MAKE) docker-build-web
 
 ##@ Utilities
 

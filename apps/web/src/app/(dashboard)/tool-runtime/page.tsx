@@ -143,14 +143,14 @@ export default function ToolRuntimePage() {
                   </div>
                 </div>
                 <p className={cn("text-[10px] font-medium", HEALTH_STYLES[t.health_status] || "text-slate-500")}>
-                  ● {t.health_status} ({(t.health_score * 100).toFixed(0)}%)
+                  ● {t.health_status} ({((t.health_score ?? 0) * 100).toFixed(0)}%)
                 </p>
                 <div className="flex flex-wrap gap-1">
                   {t.capabilities.slice(0, 3).map(c => (
                     <span key={c} className="text-[9px] bg-slate-800 text-slate-500 px-1.5 py-0.5 rounded-full">{c.split(".").pop()}</span>
                   ))}
                 </div>
-                <div className="text-[10px] text-slate-600">{t.execution_count} calls · {t.success_rate.toFixed(0)}% success</div>
+                <div className="text-[10px] text-slate-600">{t.execution_count} calls · {(t.success_rate ?? 0).toFixed(0)}% success</div>
               </div>
             ))}
             {tools.length === 0 && (
@@ -177,7 +177,7 @@ export default function ToolRuntimePage() {
                   <div className="flex gap-3 text-[10px] text-slate-600 shrink-0">
                     {e.latency_ms && <span>{e.latency_ms.toFixed(0)}ms</span>}
                     <span>{e.tokens}t</span>
-                    <span>${e.cost.toFixed(5)}</span>
+                    <span>${(e.cost ?? 0).toFixed(5)}</span>
                   </div>
                 </div>
               );
@@ -274,7 +274,7 @@ export default function ToolRuntimePage() {
                    <XCircle className="h-4 w-4 text-red-400" />}
                   <span className="text-sm font-bold text-slate-200">{testResult.status.toUpperCase()}</span>
                   <span className="text-xs text-slate-500 ml-auto">
-                    {testResult.latency_ms.toFixed(0)}ms · {testResult.tokens_used} tokens
+                    {(testResult.latency_ms ?? 0).toFixed(0)}ms · {testResult.tokens_used ?? 0} tokens
                   </span>
                 </div>
                 {testResult.error && <p className="text-xs text-red-400">{testResult.error}</p>}

@@ -176,6 +176,8 @@ class IngestionService:
     # ── Private pipeline steps ────────────────────────────────────────────────
 
     async def _clone(self, github_url: str, branch: str) -> str:
+        import os as _os
+        _os.makedirs(_settings.CLONE_BASE_PATH, exist_ok=True)
         clone_dir = tempfile.mkdtemp(prefix="aura_repo_", dir=_settings.CLONE_BASE_PATH)
         cmd = ["git", "clone", "--depth=1", "--branch", branch, github_url, clone_dir]
 

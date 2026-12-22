@@ -23,9 +23,9 @@ interface Org {
   slug: string;
   plan: string;
   status: string;
-  member_count: number;
-  agent_count: number;
-  departments: { id: string; name: string; member_count: number }[];
+  memberCount: number;
+  agentCount: number;
+  departments: { id: string; name: string; memberCount: number }[];
   teams: { id: string; name: string }[];
 }
 
@@ -33,27 +33,27 @@ interface ApprovalItem {
   id: string;
   title: string;
   status: string;
-  request_type: string;
-  resource_name?: string;
-  created_at: string;
+  requestType: string;
+  resourceName?: string;
+  createdAt: string;
 }
 
 interface AuditEntry {
   id: string;
   action: string;
-  resource_type: string;
-  resource_name?: string;
+  resourceType: string;
+  resourceName?: string;
   outcome: string;
-  actor_name?: string;
-  created_at: string;
+  actorName?: string;
+  createdAt: string;
 }
 
 interface GovernanceResult {
   allowed: boolean;
   decision: string;
-  requires_approval: boolean;
-  approval_id?: string;
-  budget_warning?: string;
+  requiresApproval: boolean;
+  approvalId?: string;
+  budgetWarning?: string;
   role: string;
 }
 
@@ -183,30 +183,30 @@ function GovernanceTester({ orgId }: { orgId: string }) {
       {result && (
         <div className={cn("rounded-lg border p-3 space-y-2",
           result.allowed ? "border-green-500/30 bg-green-500/5" :
-          result.requires_approval ? "border-amber-500/30 bg-amber-500/5" :
+          result.requiresApproval ? "border-amber-500/30 bg-amber-500/5" :
           "border-red-500/30 bg-red-500/5")}>
           <div className="flex items-center gap-2">
             {result.allowed
               ? <CheckCircle2 className="h-4 w-4 text-green-400" />
-              : result.requires_approval
+              : result.requiresApproval
                 ? <AlertTriangle className="h-4 w-4 text-amber-400" />
                 : <XCircle className="h-4 w-4 text-red-400" />
             }
             <span className={cn("text-sm font-semibold",
-              result.allowed ? "text-green-400" : result.requires_approval ? "text-amber-400" : "text-red-400")}>
-              {result.allowed ? "ALLOWED" : result.requires_approval ? "APPROVAL REQUIRED" : "BLOCKED"}
+              result.allowed ? "text-green-400" : result.requiresApproval ? "text-amber-400" : "text-red-400")}>
+              {result.allowed ? "ALLOWED" : result.requiresApproval ? "APPROVAL REQUIRED" : "BLOCKED"}
             </span>
             <Badge variant="outline" className="ml-auto text-[10px] border-slate-600 text-slate-400">
               role: {result.role}
             </Badge>
           </div>
           <p className="text-xs text-slate-400">{result.decision}</p>
-          {result.requires_approval && (
+          {result.requiresApproval && (
             <p className="text-xs text-amber-400">Approval request created — awaiting manager review</p>
           )}
-          {result.budget_warning && (
+          {result.budgetWarning && (
             <p className="text-xs text-amber-400 flex items-center gap-1">
-              <Bell className="h-3 w-3" />{result.budget_warning}
+              <Bell className="h-3 w-3" />{result.budgetWarning}
             </p>
           )}
         </div>
@@ -222,10 +222,21 @@ export default function EnterprisePage() {
   const [selectedOrg, setSelectedOrg] = useState<Org | null>(null);
   const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditEntry[]>([]);
-  const [compliance, setCompliance] = useState<{compliance_pct: number; gaps: {control_id: string; name: string}[]} | null>(null);
+  const [compliance, setCompliance] = useState<{compliancePct: number; gaps: {controlId: string; name: string}[]} | null>(null);
   const [tab, setTab] = useState<"overview" | "governance" | "approvals" | "audit" | "compliance">("overview");
   const [loadingOrg, setLoadingOrg] = useState(false);
   const [expandPolicies, setExpandPolicies] = useState(false);
+
+  // Load organizations on mount
+  useEffect(() => {
+    apiClient.get("/organizations?limit=50")
+      .then(res => {
+        const data = res.data;
+        const list = Array.isArray(data) ? data : (data?.items ?? data?.organizations ?? []);
+        setOrgs(list);
+      })
+      .catch(() => { /* no orgs yet */ });
+  }, []);
 
   const loadOrg = async (org: Org) => {
     setSelectedOrg(org);
@@ -312,7 +323,7 @@ export default function EnterprisePage() {
                 </div>
                 <div className="min-w-0">
                   <p className="text-xs font-medium text-slate-200 truncate">{org.name}</p>
-                  <p className="text-[9px] text-slate-500">{org.member_count} members</p>
+                  <p className="text-[9px] text-slate-500">{org.memberCount} members</p>
                 </div>
               </div>
             </button>
@@ -349,7 +360,7 @@ export default function EnterprisePage() {
                   </Badge>
                 </div>
                 <div className="flex gap-4 text-xs text-slate-500">
-                  <span><span className="text-slate-300 font-medium">{selectedOrg.member_count}</span> members</span>
+                  <span><span className="text-slate-300 font-medium">{selectedOrg.memberCount}</span> members</span>
                   <span><span className="text-slate-300 font-medium">{selectedOrg.departments?.length || 0}</span> depts</span>
                   <span><span className="text-slate-300 font-medium">{selectedOrg.teams?.length || 0}</span> teams</span>
                 </div>
@@ -375,7 +386,7 @@ export default function EnterprisePage() {
                   <>
                     <div className="grid grid-cols-4 gap-4">
                       {[
-                        { icon: Users, label: "Members", value: selectedOrg.member_count, color: "text-blue-400" },
+                        { icon: Users, label: "Members", value: selectedOrg.memberCount, color: "text-blue-400" },
                         { icon: GitBranch, label: "Departments", value: selectedOrg.departments?.length || 0, color: "text-violet-400" },
                         { icon: Users, label: "Teams", value: selectedOrg.teams?.length || 0, color: "text-indigo-400" },
                         { icon: Shield, label: "Pending Approvals", value: approvals.length, color: "text-amber-400" },
@@ -400,7 +411,7 @@ export default function EnterprisePage() {
                               </div>
                               <div>
                                 <p className="text-xs font-medium text-slate-200">{d.name}</p>
-                                <p className="text-[10px] text-slate-500">{d.member_count} members</p>
+                                <p className="text-[10px] text-slate-500">{d.memberCount} members</p>
                               </div>
                             </div>
                           ))}
@@ -499,7 +510,7 @@ export default function EnterprisePage() {
                         <div className="flex items-center justify-between">
                           <div>
                             <p className="text-sm font-medium text-slate-200">{a.title}</p>
-                            <p className="text-xs text-slate-500">{a.request_type} · {a.resource_name}</p>
+                            <p className="text-xs text-slate-500">{a.requestType} · {a.resourceName}</p>
                           </div>
                           <div className="flex gap-2">
                             <Button size="sm" className="h-7 bg-green-600 hover:bg-green-700 text-xs"
@@ -536,12 +547,12 @@ export default function EnterprisePage() {
                           <div className="flex-1 min-w-0">
                             <div className="flex items-center gap-2">
                               <span className="text-xs font-medium text-slate-200">{log.action}</span>
-                              <Badge variant="outline" className="text-[9px] border-slate-700 text-slate-500">{log.resource_type}</Badge>
+                              <Badge variant="outline" className="text-[9px] border-slate-700 text-slate-500">{log.resourceType}</Badge>
                             </div>
-                            <p className="text-[10px] text-slate-500">{log.resource_name} · {log.actor_name}</p>
+                            <p className="text-[10px] text-slate-500">{log.resourceName} · {log.actorName}</p>
                           </div>
                           <span className="text-[10px] text-slate-600 shrink-0">
-                            {new Date(log.created_at).toLocaleTimeString()}
+                            {new Date(log.createdAt).toLocaleTimeString()}
                           </span>
                         </div>
                       );
@@ -556,19 +567,19 @@ export default function EnterprisePage() {
                       <div className="flex items-center justify-between mb-4">
                         <div>
                           <p className="text-lg font-bold text-slate-100">SOC 2 Compliance</p>
-                          <p className="text-xs text-slate-500">{compliance.compliance_pct.toFixed(0)}% controls implemented</p>
+                          <p className="text-xs text-slate-500">{compliance.compliancePct.toFixed(0)}% controls implemented</p>
                         </div>
                         <div className="relative w-20 h-20">
                           <svg viewBox="0 0 80 80" className="w-20 h-20 -rotate-90">
                             <circle cx="40" cy="40" r="32" fill="none" stroke="#1e293b" strokeWidth="7" />
                             <circle cx="40" cy="40" r="32" fill="none"
-                              stroke={compliance.compliance_pct >= 80 ? "#4ade80" : compliance.compliance_pct >= 50 ? "#fbbf24" : "#f87171"}
+                              stroke={compliance.compliancePct >= 80 ? "#4ade80" : compliance.compliancePct >= 50 ? "#fbbf24" : "#f87171"}
                               strokeWidth="7"
-                              strokeDasharray={`${(compliance.compliance_pct / 100) * 2 * Math.PI * 32} ${2 * Math.PI * 32}`}
+                              strokeDasharray={`${(compliance.compliancePct / 100) * 2 * Math.PI * 32} ${2 * Math.PI * 32}`}
                               strokeLinecap="round" />
                           </svg>
                           <div className="absolute inset-0 flex items-center justify-center">
-                            <span className="text-lg font-bold text-slate-200">{compliance.compliance_pct.toFixed(0)}%</span>
+                            <span className="text-lg font-bold text-slate-200">{compliance.compliancePct.toFixed(0)}%</span>
                           </div>
                         </div>
                       </div>
@@ -577,8 +588,8 @@ export default function EnterprisePage() {
                           <p className="text-xs font-medium text-slate-400 mb-2">Gaps to address:</p>
                           <div className="space-y-1">
                             {compliance.gaps.slice(0, 5).map(g => (
-                              <div key={g.control_id} className="flex items-center gap-2 text-xs">
-                                <Badge variant="outline" className="text-[9px] border-slate-600 text-slate-500 font-mono">{g.control_id}</Badge>
+                              <div key={g.controlId} className="flex items-center gap-2 text-xs">
+                                <Badge variant="outline" className="text-[9px] border-slate-600 text-slate-500 font-mono">{g.controlId}</Badge>
                                 <span className="text-slate-400">{g.name}</span>
                               </div>
                             ))}

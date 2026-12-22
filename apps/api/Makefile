@@ -1,7 +1,7 @@
 .PHONY: install run test migrate lint format clean help
 
 PYTHON = python3
-PIP = pip
+PIP = $(PYTHON) -m pip
 UVICORN = uvicorn
 ALEMBIC = alembic
 PYTEST = pytest

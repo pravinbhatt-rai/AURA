@@ -11,11 +11,27 @@ import { Label } from '@/components/ui/label'
 import { cn } from '@/lib/utils'
 import { useImportRepository } from '@/hooks/use-repositories'
 
+// Normalize any GitHub URL to https://github.com/owner/repo
+function normalizeGithubUrl(raw: string): string {
+  try {
+    const url = new URL(raw.trim())
+    if (!url.hostname.endsWith('github.com')) return raw
+    const parts = url.pathname.replace(/^\//, '').split('/')
+    if (parts.length < 2) return raw
+    return `https://github.com/${parts[0]}/${(parts[1] ?? '').replace(/\.git$/, '')}`
+  } catch {
+    return raw
+  }
+}
+
 const importSchema = z.object({
   githubUrl: z
     .string()
-    .url('Must be a valid URL')
-    .regex(/^https:\/\/github\.com\/[^/]+\/[^/]+/, 'Must be a GitHub repository URL'),
+    .min(1, 'GitHub URL is required')
+    .refine(
+      (v) => /^https:\/\/(?:www\.)?github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+/.test(v),
+      'Must be a GitHub repository URL (e.g. https://github.com/owner/repo)'
+    ),
   branch: z.string().optional(),
 })
 
@@ -43,7 +59,7 @@ export function ImportRepositoryDialog({ open, onOpenChange, projectId }: Import
   const onSubmit = (data: ImportFormData) => {
     importRepo(
       {
-        githubUrl: data.githubUrl,
+        githubUrl: normalizeGithubUrl(data.githubUrl),
         projectId,
         branch: data.branch || 'main',
       },

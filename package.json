@@ -9,6 +9,7 @@
   ],
   "scripts": {
     "dev": "npm run dev --workspace=apps/web",
+    "prebuild": "make ci && make cd",
     "build": "npm run build --workspace=packages/shared && npm run build --workspace=apps/web",
     "lint": "npm run lint --workspaces --if-present",
     "lint:web": "npm run lint --workspace=apps/web",

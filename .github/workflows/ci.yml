@@ -208,7 +208,7 @@ jobs:
   build-backend:
     name: Build Backend Image
     runs-on: ubuntu-latest
-    needs: [lint-backend, test-backend]
+    needs: [ci-success]
     if: github.event_name == 'push'
 
     steps:
@@ -231,7 +231,7 @@ jobs:
   build-frontend:
     name: Build Frontend Image
     runs-on: ubuntu-latest
-    needs: [lint-frontend, test-frontend]
+    needs: [ci-success]
     if: github.event_name == 'push'
 
     steps:
